@@ -1,50 +1,107 @@
 const fs = require("fs");
+const path = require("path");
 
-const urls = fs.readFileSync("urls.txt", "utf8")
-  .split("\n").map(s => s.trim())
-  .filter(s => s && !s.startsWith("#"));
+const rounds = 10;        // Number of times to test each URL per workflow run
+const delayMs = 500;     // Pause between requests (ms)
+const timeoutMs = 700;  // Request timeout (ms)
 
-const rounds = 20;       // requests per URL
-const delayMs = 500;     // pause between requests
-const timeoutMs = 1000;  // give up after this long
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+// Read URLs from urls.txt (one URL per line, ignores empty lines and # comments)
+function loadUrls() {
+  const filePath = path.join(__dirname, "urls.txt");
+  if (!fs.existsSync(filePath)) {
+    console.error("Error: urls.txt not found in the repository root.");
+    process.exit(1);
+  }
+
+  return fs
+    .readFileSync(filePath, "utf-8")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"));
+}
 
 async function timeOnce(url) {
   const start = performance.now();
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
   try {
-    const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(timeoutMs) });
-    await res.arrayBuffer(); // include download time
-    return { ok: res.ok, ms: performance.now() - start, reason: "HTTP " + res.status };
+    const target = `${url}${url.includes("?") ? "&" : "?"}t=${Date.now()}`;
+    const res = await fetch(target, {
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+    const elapsed = performance.now() - start;
+
+    if (!res.ok) {
+      return { ok: false, ms: elapsed, reason: `HTTP ${res.status}` };
+    }
+    return { ok: true, ms: elapsed };
   } catch (e) {
-    const reason = e.name === "TimeoutError" ? "timeout" : (e.cause?.code || e.message);
-    return { ok: false, ms: performance.now() - start, reason };
+    clearTimeout(timeoutId);
+    const elapsed = performance.now() - start;
+    const reason =
+      e.name === "AbortError"
+        ? `timeout after ${timeoutMs}ms`
+        : e.message || "network error";
+    return { ok: false, ms: elapsed, reason };
   }
 }
 
 (async () => {
+  const urls = loadUrls();
+
   if (!urls.length) {
-    console.log("No URLs found in urls.txt");
+    console.error("Error: urls.txt is empty. Add at least one URL.");
     process.exit(1);
   }
-  let totalFails = 0;
+
+  let hasFailures = false;
+
   for (const url of urls) {
-    console.log("Testing " + url);
     const times = [];
-    const fails = {};
+    let okCount = 0;
+    let failCount = 0;
+    const failReasons = {};
+
+    console.log(`\nTesting ${url}`);
     for (let i = 1; i <= rounds; i++) {
-      const r = await timeOnce(url);
-      console.log(`  Run ${i}: ${r.ok ? "OK" : "FAILED"} (${r.reason}) ${r.ms.toFixed(0)} ms`);
-      if (r.ok) times.push(r.ms);
-      else { fails[r.reason] = (fails[r.reason] || 0) + 1; totalFails++; }
-      await sleep(delayMs);
+      const result = await timeOnce(url);
+      if (result.ok) {
+        okCount++;
+        times.push(result.ms);
+        console.log(`  Run ${i}: OK (${result.ms.toFixed(0)} ms)`);
+      } else {
+        failCount++;
+        hasFailures = true;
+        failReasons[result.reason] = (failReasons[result.reason] || 0) + 1;
+        console.log(
+          `  Run ${i}: FAILED (${result.reason}) after ${result.ms.toFixed(0)} ms`
+        );
+      }
+      if (i < rounds) await sleep(delayMs);
     }
-    console.log(`  -- ok=${times.length} fail=${rounds - times.length}`);
-    for (const [k, v] of Object.entries(fails)) console.log(`     ${k}: ${v}`);
+
+    console.log(`  -- Summary for ${url} --`);
+    console.log(`  OK: ${okCount} | Failed: ${failCount}`);
+    if (failCount > 0) {
+      const reasonStr = Object.entries(failReasons)
+        .map(([k, v]) => `${k}: ${v}`)
+        .join(", ");
+      console.log(`  Reasons: ${reasonStr}`);
+    }
     if (times.length) {
       const avg = times.reduce((a, b) => a + b, 0) / times.length;
-      console.log(`  Avg ${avg.toFixed(0)} ms | Min ${Math.min(...times).toFixed(0)} | Max ${Math.max(...times).toFixed(0)}`);
+      console.log(
+        `  Avg: ${avg.toFixed(0)} ms | Min: ${Math.min(...times).toFixed(0)} ms | Max: ${Math.max(...times).toFixed(0)} ms`
+      );
     }
   }
-  if (totalFails) process.exitCode = 1; // marks the workflow run as failed
+
+  if (hasFailures) {
+    process.exit(1);
+  }
 })();
