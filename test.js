@@ -1,13 +1,14 @@
 const fs = require("fs");
 const path = require("path");
 
-const rounds = 10;        // Number of times to test each URL per workflow run
-const delayMs = 500;     // Pause between requests (ms)
-const timeoutMs = 700;  // Request timeout (ms)
+const rounds = 20;               // Times to test each URL per cycle
+const delayMs = 1000;             // Pause between requests (ms)
+const cycleDelayMs = 1000;        // Pause between full cycles (ms)
+const timeoutMs = 3000;          // Request timeout (ms)
+const maxRuntimeMinutes = 330;   // Exit cleanly at 5.5 hours (before GitHub's 6h hard kill); set to 0 for infinite
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// Read URLs from urls.txt (one URL per line, ignores empty lines and # comments)
 function loadUrls() {
   const filePath = path.join(__dirname, "urls.txt");
   if (!fs.existsSync(filePath)) {
@@ -59,49 +60,60 @@ async function timeOnce(url) {
     process.exit(1);
   }
 
-  let hasFailures = false;
+  const startTime = Date.now();
+  const maxRuntimeMs = maxRuntimeMinutes * 60 * 1000;
+  let cycle = 0;
 
-  for (const url of urls) {
-    const times = [];
-    let okCount = 0;
-    let failCount = 0;
-    const failReasons = {};
+  while (true) {
+    cycle++;
+    console.log(`\n=== Cycle ${cycle} ===`);
 
-    console.log(`\nTesting ${url}`);
-    for (let i = 1; i <= rounds; i++) {
-      const result = await timeOnce(url);
-      if (result.ok) {
-        okCount++;
-        times.push(result.ms);
-        console.log(`  Run ${i}: OK (${result.ms.toFixed(0)} ms)`);
-      } else {
-        failCount++;
-        hasFailures = true;
-        failReasons[result.reason] = (failReasons[result.reason] || 0) + 1;
+    for (const url of urls) {
+      // Stop cleanly if approaching GitHub Actions' 6-hour limit
+      if (maxRuntimeMs > 0 && Date.now() - startTime >= maxRuntimeMs) {
+        console.log(`\nReached ${maxRuntimeMinutes} minute runtime limit. Stopping cleanly.`);
+        process.exit(0);
+      }
+
+      const times = [];
+      let okCount = 0;
+      let failCount = 0;
+      const failReasons = {};
+
+      console.log(`Testing ${url}`);
+      for (let i = 1; i <= rounds; i++) {
+        const result = await timeOnce(url);
+        if (result.ok) {
+          okCount++;
+          times.push(result.ms);
+          console.log(`  Run ${i}: OK (${result.ms.toFixed(0)} ms)`);
+        } else {
+          failCount++;
+          failReasons[result.reason] = (failReasons[result.reason] || 0) + 1;
+          console.log(
+            `  Run ${i}: FAILED (${result.reason}) after ${result.ms.toFixed(0)} ms`
+          );
+        }
+        await sleep(delayMs);
+      }
+
+      console.log(`  -- Summary for ${url} --`);
+      console.log(`  OK: ${okCount} | Failed: ${failCount}`);
+      if (failCount > 0) {
+        const reasonStr = Object.entries(failReasons)
+          .map(([k, v]) => `${k}: ${v}`)
+          .join(", ");
+        console.log(`  Reasons: ${reasonStr}`);
+      }
+      if (times.length) {
+        const avg = times.reduce((a, b) => a + b, 0) / times.length;
         console.log(
-          `  Run ${i}: FAILED (${result.reason}) after ${result.ms.toFixed(0)} ms`
+          `  Avg: ${avg.toFixed(0)} ms | Min: ${Math.min(...times).toFixed(0)} ms | Max: ${Math.max(...times).toFixed(0)} ms`
         );
       }
-      if (i < rounds) await sleep(delayMs);
     }
 
-    console.log(`  -- Summary for ${url} --`);
-    console.log(`  OK: ${okCount} | Failed: ${failCount}`);
-    if (failCount > 0) {
-      const reasonStr = Object.entries(failReasons)
-        .map(([k, v]) => `${k}: ${v}`)
-        .join(", ");
-      console.log(`  Reasons: ${reasonStr}`);
-    }
-    if (times.length) {
-      const avg = times.reduce((a, b) => a + b, 0) / times.length;
-      console.log(
-        `  Avg: ${avg.toFixed(0)} ms | Min: ${Math.min(...times).toFixed(0)} ms | Max: ${Math.max(...times).toFixed(0)} ms`
-      );
-    }
-  }
-
-  if (hasFailures) {
-    process.exit(1);
+    await sleep(cycleDelayMs);
   }
 })();
+
