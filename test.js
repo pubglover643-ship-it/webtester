@@ -7,10 +7,10 @@ const urls = fs.readFileSync(path.join(__dirname, "urls.txt"), "utf8")
   .filter(line => line && !line.startsWith("#"));
 
 const rounds = 2;
-const delayMs = 1000;
-const cycleDelayMs = 1000;
+const delayMs = 500;
+const cycleDelayMs = 500;
 const maxCycles = 20;
-const timeoutMs = 1000;
+const timeoutMs = 800;
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
